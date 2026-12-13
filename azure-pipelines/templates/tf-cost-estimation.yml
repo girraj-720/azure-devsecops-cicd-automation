@@ -1,0 +1,19 @@
+parameters: []
+
+jobs:
+  - job: InfracostEstimate
+    displayName: 'Run Infracost Breakdown'
+    steps:
+      - script: |
+          curl -fsSL https://raw.githubusercontent.com/infracost/infracost/master/scripts/install.sh | sh
+          infracost breakdown --config-file infracost.yml --format json --out-file infracost-base.json
+          infracost output --path infracost-base.json --format table
+        displayName: 'Infracost Multi-Environment Cost Breakdown'
+        env:
+          INFRACOST_API_KEY: $(INFRACOST_API_KEY)
+
+      - task: PublishPipelineArtifact@1
+        condition: succeededOrFailed()
+        inputs:
+          targetPath: 'infracost-base.json'
+          artifact: 'infracost-report'

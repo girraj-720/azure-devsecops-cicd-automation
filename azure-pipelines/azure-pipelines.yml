@@ -1,0 +1,76 @@
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/**
+
+pr:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  terraformVersion: '1.7.5'
+  workingDirectoryRoot: '$(System.DefaultWorkingDirectory)/terraform/environments'
+
+stages:
+  - stage: ValidateAndScan
+    displayName: 'Validate & Security Gates'
+    jobs:
+      - template: templates/tf-validate-security.yml
+        parameters:
+          terraformVersion: $(terraformVersion)
+          environmentPaths:
+            - 'terraform/environments/dev'
+            - 'terraform/environments/uat'
+            - 'terraform/environments/prod'
+
+  - stage: CostEstimation
+    displayName: 'Infracost Estimation'
+    dependsOn: ValidateAndScan
+    jobs:
+      - template: templates/tf-cost-estimation.yml
+
+  - stage: DeployDev
+    displayName: 'Deploy to Dev'
+    dependsOn: CostEstimation
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - template: templates/tf-deploy-stage.yml
+        parameters:
+          environmentName: 'dev'
+          adoEnvironment: 'azure-dev'
+          serviceConnection: 'sc-azure-oidc-dev'
+          workingDirectory: '$(workingDirectoryRoot)/dev'
+          terraformVersion: $(terraformVersion)
+
+  - stage: DeployUAT
+    displayName: 'Deploy to UAT'
+    dependsOn: DeployDev
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - template: templates/tf-deploy-stage.yml
+        parameters:
+          environmentName: 'uat'
+          adoEnvironment: 'azure-uat'
+          serviceConnection: 'sc-azure-oidc-uat'
+          workingDirectory: '$(workingDirectoryRoot)/uat'
+          terraformVersion: $(terraformVersion)
+
+  - stage: DeployProd
+    displayName: 'Deploy to Production (Gated)'
+    dependsOn: DeployUAT
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - template: templates/tf-deploy-stage.yml
+        parameters:
+          environmentName: 'prod'
+          adoEnvironment: 'azure-prod'
+          serviceConnection: 'sc-azure-oidc-prod'
+          workingDirectory: '$(workingDirectoryRoot)/prod'
+          terraformVersion: $(terraformVersion)

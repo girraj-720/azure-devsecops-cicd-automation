@@ -1,0 +1,14 @@
+version: 0.1
+projects:
+  - path: terraform/environments/dev
+    name: landing-zone-dev
+    terraform_var_files:
+      - terraform.tfvars.example
+  - path: terraform/environments/uat
+    name: landing-zone-uat
+    terraform_var_files:
+      - terraform.tfvars.example
+  - path: terraform/environments/prod
+    name: landing-zone-prod
+    terraform_var_files:
+      - terraform.tfvars.example

@@ -1,0 +1,44 @@
+parameters:
+  - name: terraformVersion
+    type: string
+  - name: environmentPaths
+    type: object
+
+jobs:
+  - job: FormatValidateAndScan
+    displayName: 'Terraform Validate + Checkov + Trivy + Gitleaks'
+    steps:
+      - task: TerraformInstaller@1
+        inputs:
+          terraformVersion: ${{ parameters.terraformVersion }}
+
+      - script: |
+          terraform fmt -check -recursive
+        displayName: 'Terraform Format Check'
+
+      - ${{ each envPath in parameters.environmentPaths }}:
+        - script: |
+            cd "${{ envPath }}"
+            terraform init -backend=false -input=false
+            terraform validate
+          displayName: 'Terraform Validate (${{ envPath }})'
+
+      - script: |
+          docker run --rm -v "$(Build.SourcesDirectory):/path" zricethezav/gitleaks:latest detect --source="/path" --config="/path/.gitleaks.toml" --verbose
+        displayName: 'Gitleaks Secret Scan'
+
+      - script: |
+          pip install --quiet checkov
+          checkov -d "$(Build.SourcesDirectory)" --config-file "$(Build.SourcesDirectory)/.checkov.yml" --output-file-path "$(Build.ArtifactStagingDirectory)"
+        displayName: 'Checkov IaC Security Scan'
+
+      - script: |
+          docker run --rm -v "$(Build.SourcesDirectory):/src" aquasec/trivy:latest config --exit-code 1 --severity HIGH,CRITICAL /src
+        displayName: 'Trivy Misconfiguration Scan'
+
+      - task: PublishTestResults@2
+        condition: always()
+        inputs:
+          testResultsFormat: 'JUnit'
+          testResultsFiles: '$(Build.ArtifactStagingDirectory)/results_junitxml.xml'
+          failTaskOnFailedTests: false

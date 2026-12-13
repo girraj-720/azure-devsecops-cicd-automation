@@ -1,0 +1,10 @@
+framework:
+  - terraform
+  - bicep
+quiet: true
+soft-fail: false
+output:
+  - cli
+  - junitxml
+skip-check:
+  - CKV_AZURE_109 # Example exclusion if Key Vault network ACLs are overridden in sandbox dev

@@ -1,0 +1,65 @@
+schedules:
+  - cron: '0 2 * * *'
+    displayName: 'Nightly Terraform Drift Detection'
+    branches:
+      include:
+        - main
+    always: true
+
+trigger: none
+pr: none
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  terraformVersion: '1.7.5'
+
+stages:
+  - stage: DriftDetection
+    displayName: 'Detect Infrastructure Drift'
+    jobs:
+      - job: CheckDrift
+        displayName: 'Terraform Plan Drift Check'
+        strategy:
+          matrix:
+            dev:
+              envName: 'dev'
+              serviceConnection: 'sc-azure-oidc-dev'
+            uat:
+              envName: 'uat'
+              serviceConnection: 'sc-azure-oidc-uat'
+            prod:
+              envName: 'prod'
+              serviceConnection: 'sc-azure-oidc-prod'
+        steps:
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: $(terraformVersion)
+
+          - task: AzureCLI@2
+            displayName: 'Run Terraform Plan (-detailed-exitcode)'
+            inputs:
+              azureSubscription: $(serviceConnection)
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              addSpnToEnvironment: true
+              inlineScript: |
+                export ARM_USE_OIDC=true
+                export ARM_CLIENT_ID="$servicePrincipalId"
+                export ARM_TENANT_ID="$tenantId"
+                cd "terraform/environments/$(envName)"
+                terraform init -input=false
+                set +e
+                terraform plan -detailed-exitcode -input=false -no-color > drift-$(envName).txt
+                EXIT_CODE=$?
+                set -e
+                if [ "$EXIT_CODE" -eq 2 ]; then
+                  echo "##vso[task.logissue type=warning]Drift detected in $(envName)!"
+                  pwsh "$(Build.SourcesDirectory)/scripts/notify-deployment.ps1" -Environment "$(envName)" -Status "DRIFT_DETECTED" -SummaryFile "drift-$(envName).txt"
+                  exit 1
+                elif [ "$EXIT_CODE" -ne 0 ]; then
+                  echo "##vso[task.logissue type=error]Terraform plan failed for $(envName)."
+                  exit "$EXIT_CODE"
+                fi
+                echo "No drift detected in $(envName)."

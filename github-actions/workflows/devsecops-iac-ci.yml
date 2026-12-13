@@ -1,0 +1,110 @@
+name: DevSecOps IaC CI/CD (OIDC)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+  security-events: write
+
+jobs:
+  validate-and-scan:
+    name: Validate, Checkov, Trivy & Gitleaks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.7.5'
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Gitleaks Secret Scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Checkov IaC Security Scan
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: .
+          config_file: .checkov.yml
+          soft_fail: false
+
+      - name: Trivy Config Scan
+        uses: aquasecurity/trivy-action@0.20.0
+        with:
+          scan-type: 'config'
+          scan-ref: '.'
+          exit-code: '1'
+          severity: 'HIGH,CRITICAL'
+
+  infracost:
+    name: Infracost Estimation
+    needs: validate-and-scan
+    runs-on: ubuntu-latest
+    if: ${{ secrets.INFRACOST_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: infracost/actions/setup@v3
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+      - name: Generate Cost Breakdown
+        run: |
+          infracost breakdown --config-file infracost.yml --format table
+
+  deploy:
+    name: Deploy (${{ matrix.environment }})
+    needs: validate-and-scan
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 1
+      matrix:
+        environment: [dev, uat, prod]
+    environment: ${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.7.5'
+
+      - name: Azure OIDC Login (Workload Identity Federation)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Terraform Init, Plan & Apply
+        env:
+          ARM_USE_OIDC: 'true'
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          if [ -d "terraform/environments/${{ matrix.environment }}" ]; then
+            cd "terraform/environments/${{ matrix.environment }}"
+            terraform init -input=false
+            terraform plan -input=false -out=tfplan
+            terraform apply -input=false -auto-approve tfplan
+          else
+            echo "No local terraform/environments/${{ matrix.environment }} folder in template repo; skipping."
+          fi
+
+      - name: Notify Deployment Status
+        if: always()
+        shell: pwsh
+        run: |
+          ./scripts/notify-deployment.ps1 -Environment "${{ matrix.environment }}" -Status "${{ job.status }}"

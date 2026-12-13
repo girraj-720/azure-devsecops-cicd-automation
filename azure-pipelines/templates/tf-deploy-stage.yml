@@ -1,0 +1,81 @@
+parameters:
+  - name: environmentName
+    type: string
+  - name: adoEnvironment
+    type: string
+  - name: serviceConnection
+    type: string
+  - name: workingDirectory
+    type: string
+  - name: terraformVersion
+    type: string
+
+jobs:
+  - job: TerraformPlan
+    displayName: 'Plan (${{ parameters.environmentName }})'
+    steps:
+      - task: TerraformInstaller@1
+        inputs:
+          terraformVersion: ${{ parameters.terraformVersion }}
+
+      - task: AzureCLI@2
+        displayName: 'Terraform Init & Plan via OIDC'
+        inputs:
+          azureSubscription: ${{ parameters.serviceConnection }}
+          scriptType: 'bash'
+          scriptLocation: 'inlineScript'
+          addSpnToEnvironment: true
+          inlineScript: |
+            export ARM_USE_OIDC=true
+            export ARM_CLIENT_ID="$servicePrincipalId"
+            export ARM_TENANT_ID="$tenantId"
+            cd "${{ parameters.workingDirectory }}"
+            terraform init -input=false
+            terraform plan -input=false -out=tfplan-${{ parameters.environmentName }}
+            terraform show -no-color tfplan-${{ parameters.environmentName }} > "$(Build.ArtifactStagingDirectory)/plan-${{ parameters.environmentName }}.txt"
+            cp tfplan-${{ parameters.environmentName }} "$(Build.ArtifactStagingDirectory)/"
+
+      - task: PublishPipelineArtifact@1
+        inputs:
+          targetPath: '$(Build.ArtifactStagingDirectory)'
+          artifact: 'tfplan-${{ parameters.environmentName }}'
+
+  - deployment: TerraformApply
+    displayName: 'Apply (${{ parameters.environmentName }})'
+    dependsOn: TerraformPlan
+    environment: ${{ parameters.adoEnvironment }}
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+            - checkout: self
+            - task: TerraformInstaller@1
+              inputs:
+                terraformVersion: ${{ parameters.terraformVersion }}
+
+            - task: DownloadPipelineArtifact@2
+              inputs:
+                artifact: 'tfplan-${{ parameters.environmentName }}'
+                path: '${{ parameters.workingDirectory }}'
+
+            - task: AzureCLI@2
+              displayName: 'Terraform Apply via OIDC'
+              inputs:
+                azureSubscription: ${{ parameters.serviceConnection }}
+                scriptType: 'bash'
+                scriptLocation: 'inlineScript'
+                addSpnToEnvironment: true
+                inlineScript: |
+                  export ARM_USE_OIDC=true
+                  export ARM_CLIENT_ID="$servicePrincipalId"
+                  export ARM_TENANT_ID="$tenantId"
+                  cd "${{ parameters.workingDirectory }}"
+                  terraform init -input=false
+                  terraform apply -input=false -auto-approve tfplan-${{ parameters.environmentName }}
+
+            - task: PowerShell@2
+              condition: always()
+              displayName: 'Send Deployment Report & Notification'
+              inputs:
+                filePath: '$(Build.SourcesDirectory)/scripts/notify-deployment.ps1'
+                arguments: '-Environment "${{ parameters.environmentName }}" -Status "$(Agent.JobStatus)" -SummaryFile "${{ parameters.workingDirectory }}/plan-${{ parameters.environmentName }}.txt"'
